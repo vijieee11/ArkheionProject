@@ -1,5 +1,7 @@
-# Optional dependencies for text extraction, OCR, and classifier training.
+# Core application and optional dependencies for text extraction, OCR, and
+# classifier training.
 # Install these into the same virtual environment used by manage.py.
+-r requirements.txt
 scikit-learn
 joblib
 pypdf

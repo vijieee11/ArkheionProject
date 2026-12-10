@@ -31,6 +31,7 @@ from .models import (
     GroceryDistribution,
     PensionRecord,
     ResidenceTransferRecord,
+    SeniorNotification,
     SeniorCitizen,
     StaffProfile,
     StaffRegistrationRequest,
@@ -49,6 +50,7 @@ from .serializers import (
     PensionRecordSerializer,
     ResidenceTransferRecordSerializer,
     SeniorCitizenSerializer,
+    SeniorNotificationSerializer,
 )
 from .document_classifier import classify_document, classifier_artifact_path, classifier_source, extract_document_entities, extract_document_text
 from .chatbot import answer_for_senior
@@ -64,6 +66,18 @@ def record_action(request, action, module, record=None, description=""):
         description=description,
         ip_address=request.META.get("REMOTE_ADDR"),
     )
+
+
+def create_senior_notification(senior, notification_type, title, message, target):
+    if senior and senior.is_active:
+        return SeniorNotification.objects.create(
+            senior_citizen=senior,
+            notification_type=notification_type,
+            title=title,
+            message=message[:500],
+            target=target,
+        )
+    return None
 
 class AuditedTokenObtainPairSerializer(TokenObtainPairSerializer):
     def validate(self, attrs):
@@ -761,6 +775,13 @@ class DocumentListCreateAPIView(generics.ListCreateAPIView):
                 "extracted_entities_draft": extract_document_entities(extracted_text),
                 "entity_extraction_note": "Unverified OCR suggestions only. Review against the source document before using or saving them.",
             }
+            create_senior_notification(
+                document.senior_citizen,
+                "document_review",
+                "Document upload received",
+                f"OSCA received your {document.document_type}. It is awaiting staff review.",
+                "portal-records.html",
+            )
             record_action(self.request, "upload", "document", document, "Uploaded a senior citizen document.")
 
 
@@ -781,6 +802,47 @@ class SeniorDocumentHistoryAPIView(ListAPIView):
             "id", "file_name", "document_type", "upload_date", "review_status", "is_verified"
         )
         return Response(list(rows))
+
+
+class SeniorNotificationListAPIView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        if request.user.role != "senior" or not request.user.senior_citizen_id:
+            return Response({"detail": "Notifications are available only to the linked senior account."}, status=403)
+        rows = SeniorNotification.objects.filter(
+            senior_citizen_id=request.user.senior_citizen_id
+        ).order_by("-created_at", "-id")[:50]
+        data = SeniorNotificationSerializer(rows, many=True).data
+        return Response({"results": data, "unread_count": sum(item["read_at"] is None for item in data)})
+
+    def post(self, request):
+        if request.user.role != "senior" or not request.user.senior_citizen_id:
+            return Response({"detail": "Notifications are available only to the linked senior account."}, status=403)
+        if request.data.get("action") != "read_all":
+            return Response({"detail": "Choose the read_all action."}, status=400)
+        updated = SeniorNotification.objects.filter(
+            senior_citizen_id=request.user.senior_citizen_id,
+            read_at__isnull=True,
+        ).update(read_at=timezone.now())
+        return Response({"updated": updated, "unread_count": 0})
+
+
+class SeniorNotificationReadAPIView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def patch(self, request, pk):
+        if request.user.role != "senior" or not request.user.senior_citizen_id:
+            return Response({"detail": "Notifications are available only to the linked senior account."}, status=403)
+        notification = get_object_or_404(
+            SeniorNotification,
+            pk=pk,
+            senior_citizen_id=request.user.senior_citizen_id,
+        )
+        if notification.read_at is None:
+            notification.read_at = timezone.now()
+            notification.save(update_fields=["read_at"])
+        return Response(SeniorNotificationSerializer(notification).data)
 
 
 class DocumentDownloadAPIView(APIView):
@@ -830,6 +892,7 @@ class DocumentReviewAPIView(APIView):
                 raise ValidationError({"document_type": ["Enter a document type of 1 to 100 characters."]})
             document.document_type = corrected_type
 
+        previous_review = (document.review_status, document.review_note)
         document.is_verified = decision == "verify"
         document.review_status = "verified" if document.is_verified else "rejected"
         document.review_note = str(request.data.get("review_note", "")).strip()[:500]
@@ -839,6 +902,22 @@ class DocumentReviewAPIView(APIView):
             "document_type", "is_verified", "review_status", "review_note",
             "reviewed_by", "reviewed_at",
         ])
+        if previous_review != (document.review_status, document.review_note):
+            if document.is_verified:
+                title = "Document verified"
+                message = f"Your {document.document_type} was verified by OSCA staff."
+            else:
+                title = "Document needs correction"
+                message = f"Your {document.document_type} was not accepted. Please contact OSCA staff for the next steps."
+            if document.review_note:
+                message += f" Staff note: {document.review_note}"
+            create_senior_notification(
+                document.senior_citizen,
+                "document_review",
+                title,
+                message,
+                "portal-records.html",
+            )
         record_action(
             request,
             "approve" if document.is_verified else "edit",
@@ -936,6 +1015,13 @@ class PensionRecordCreateAPIView(generics.CreateAPIView):
 
     def perform_create(self, serializer):
         record = serializer.save()
+        create_senior_notification(
+            record.senior_citizen,
+            "pension_update",
+            "Pension record added",
+            f"A pension record for {record.period} was added to your account. Contact OSCA if you have questions about eligibility or the release schedule.",
+            "portal-services.html",
+        )
         record_action(self.request, "create", "pension", record, "Created pension history record.")
 
 
@@ -952,6 +1038,16 @@ class PensionRecordDetailAPIView(generics.RetrieveUpdateAPIView):
 
     def perform_update(self, serializer):
         record = serializer.save()
+        if any(field in serializer.validated_data for field in {
+            "period", "amount", "claimed", "date_claimed", "claimed_by", "representative",
+        }):
+            create_senior_notification(
+                record.senior_citizen,
+                "pension_update",
+                "Pension record updated",
+                f"Your pension record for {record.period} was updated. Check Services or contact OSCA if you have questions.",
+                "portal-services.html",
+            )
         record_action(self.request, "edit", "pension", record, "Updated pension claim record.")
 
 

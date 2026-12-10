@@ -459,6 +459,30 @@ class PensionRecord(models.Model):
         db_table = 'pension_records'
 
 
+class SeniorNotification(models.Model):
+    TYPE_CHOICES = [
+        ("document_review", "Document review"),
+        ("pension_update", "Pension update"),
+    ]
+
+    senior_citizen = models.ForeignKey(
+        SeniorCitizen, on_delete=models.CASCADE, related_name="notifications"
+    )
+    notification_type = models.CharField(max_length=24, choices=TYPE_CHOICES)
+    title = models.CharField(max_length=120)
+    message = models.CharField(max_length=500)
+    target = models.CharField(max_length=100, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    read_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        db_table = "senior_notifications"
+        ordering = ["-created_at", "-id"]
+
+    def __str__(self):
+        return f"{self.title} — {self.senior_citizen.osca_id}"
+
+
 class AuditLog(models.Model):
     ACTION_CHOICES = [
         ('login',  'Login'),

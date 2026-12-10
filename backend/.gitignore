@@ -1,0 +1,19 @@
+# Local configuration and credentials
+.env
+.env.*
+!.env.example
+
+# Local databases, uploaded records, generated assets, and model artifacts
+*.sqlite3
+*.sqlite3-*
+media/
+staticfiles/
+var/*.joblib
+var/*.evaluation.json
+tmp/
+
+# Python environment and caches
+venv/
+.venv/
+__pycache__/
+*.py[cod]

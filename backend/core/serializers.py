@@ -13,6 +13,7 @@ from .models import (
     GroceryDistribution,
     PensionRecord,
     ResidenceTransferRecord,
+    SeniorNotification,
     SeniorCitizen,
 )
 
@@ -471,6 +472,16 @@ class PensionRecordSerializer(serializers.ModelSerializer):
             if not profile or senior.barangay_id != profile.barangay_id:
                 raise serializers.ValidationError({"senior_citizen": "You may only manage seniors in your assigned barangay."})
         return attrs
+
+
+class SeniorNotificationSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = SeniorNotification
+        fields = [
+            "id", "notification_type", "title", "message", "target",
+            "created_at", "read_at",
+        ]
+        read_only_fields = fields
 class GroceryClaimReportSerializer(serializers.ModelSerializer):
     senior_osca_id = serializers.CharField(source="senior_citizen.osca_id", read_only=True)
     senior_name = serializers.SerializerMethodField()
