@@ -27,6 +27,7 @@ from .models import (
     BarangayPopulationSnapshot,
     DeathRecord,
     Document,
+    DocumentReviewEvent,
     GroceryClaim,
     GroceryDistribution,
     PensionRecord,
@@ -52,7 +53,7 @@ from .serializers import (
     SeniorCitizenSerializer,
     SeniorNotificationSerializer,
 )
-from .document_classifier import classify_document, classifier_artifact_path, classifier_source, extract_document_entities, extract_document_text
+from .document_classifier import classifier_result, classifier_artifact_path, classifier_source, extract_document_entities, extract_document_text
 from .chatbot import answer_for_senior
 
 
@@ -762,7 +763,11 @@ class DocumentListCreateAPIView(generics.ListCreateAPIView):
         with transaction.atomic():
             document = serializer.save(uploaded_by=self.request.user, file_name=original_name)
             extracted_text, ocr_status = extract_document_text(document)
-            prediction = classify_document(document, extracted_text)
+            prediction, classifier_status = classifier_result(document, extracted_text)
+            document.classifier_status = classifier_status if extracted_text else (
+                classifier_status if classifier_status == 'model_unavailable' else ocr_status
+            )
+            document.save(update_fields=['classifier_status'])
             if prediction:
                 predicted_label, confidence = prediction
                 document.nlp_classification = predicted_label
@@ -898,10 +903,15 @@ class DocumentReviewAPIView(APIView):
         document.review_note = str(request.data.get("review_note", "")).strip()[:500]
         document.reviewed_by = request.user
         document.reviewed_at = timezone.now()
-        document.save(update_fields=[
-            "document_type", "is_verified", "review_status", "review_note",
-            "reviewed_by", "reviewed_at",
-        ])
+        with transaction.atomic():
+            document.save(update_fields=[
+                "document_type", "is_verified", "review_status", "review_note",
+                "reviewed_by", "reviewed_at",
+            ])
+            DocumentReviewEvent.objects.create(
+                document=document, reviewer=request.user, decision=decision,
+                document_type=document.document_type, note=document.review_note,
+            )
         if previous_review != (document.review_status, document.review_note):
             if document.is_verified:
                 title = "Document verified"
@@ -938,6 +948,45 @@ class DocumentReviewAPIView(APIView):
         if stored_file:
             stored_file.delete(save=False)
         return Response({"detail": f"Deleted {file_name}."}, status=200)
+
+
+class DocumentReviewHistoryAPIView(APIView):
+    permission_classes = [IsAuthenticated, IsOSCAStaff]
+    get_document = DocumentReviewAPIView.get_document
+
+    def get(self, request, pk):
+        document = self.get_document(request, pk)
+        if document is None:
+            return Response({"detail": "No assigned barangay."}, status=403)
+        rows = document.review_events.select_related('reviewer')
+        return Response([{
+            'decision': row.decision, 'document_type': row.document_type,
+            'note': row.note, 'created_at': row.created_at,
+            'reviewer': row.reviewer.get_username() if row.reviewer else '',
+        } for row in rows])
+
+
+class DocumentExtractedFieldsAPIView(APIView):
+    permission_classes = [IsAuthenticated, IsOSCAStaff]
+    get_document = DocumentReviewAPIView.get_document
+
+    def post(self, request, pk):
+        document = self.get_document(request, pk)
+        if document is None:
+            return Response({"detail": "No assigned barangay."}, status=403)
+        fields = request.data.get('fields')
+        allowed = {'first_name', 'middle_name', 'last_name', 'date_of_birth'}
+        if not isinstance(fields, dict) or not fields or not set(fields).issubset(allowed):
+            return Response({'detail': 'Select valid reviewed profile fields.'}, status=400)
+        senior = document.senior_citizen
+        serializer = SeniorCitizenSerializer(senior, data=fields, partial=True, context={'request': request})
+        serializer.is_valid(raise_exception=True)
+        with transaction.atomic():
+            serializer.save()
+            document.extracted_entities = {**(document.extracted_entities or {}), **fields}
+            document.save(update_fields=['extracted_entities'])
+            record_action(request, 'edit', 'document_extraction', document, 'Saved staff reviewed fields to the senior profile.')
+        return Response({'detail': 'Reviewed fields saved.', 'fields': fields})
 
 
 class SeniorCitizenDetailAPIView(generics.RetrieveUpdateAPIView):

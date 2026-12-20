@@ -390,8 +390,10 @@ class Document(models.Model):
     upload_date        = models.DateField(auto_now_add=True)
     nlp_classification = models.CharField(max_length=100, blank=True)
     nlp_confidence     = models.FloatField(null=True, blank=True)
+    classifier_status = models.CharField(max_length=32, blank=True, default='')
     classifier_source  = models.CharField(max_length=12, blank=True, default="")
     extracted_entities = models.JSONField(null=True, blank=True)
+    replaces = models.ForeignKey('self', on_delete=models.SET_NULL, null=True, blank=True, related_name='corrections')
     is_verified        = models.BooleanField(default=False)
     review_status      = models.CharField(max_length=12, choices=REVIEW_STATUS_CHOICES, default="pending")
     review_note        = models.CharField(max_length=500, blank=True)
@@ -407,6 +409,18 @@ class Document(models.Model):
 
     class Meta:
         db_table = 'documents'
+
+
+class DocumentReviewEvent(models.Model):
+    document = models.ForeignKey(Document, on_delete=models.CASCADE, related_name='review_events')
+    reviewer = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True)
+    decision = models.CharField(max_length=12)
+    document_type = models.CharField(max_length=100)
+    note = models.CharField(max_length=500, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-created_at', '-id']
 
 
 class GroceryDistribution(models.Model):

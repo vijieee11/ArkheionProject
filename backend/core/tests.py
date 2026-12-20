@@ -68,12 +68,51 @@ class DocumentWorkflowTests(TestCase):
             uploaded_by=self.staff,
         )
 
+    def test_review_history_and_reviewed_fields(self):
+        document = self.make_document()
+        self.client.force_authenticate(self.staff)
+        response = self.client.patch(f'/api/documents/{document.pk}/review/',
+                                     {'decision': 'reject', 'review_note': 'Please upload a clearer copy.'}, format='json')
+        self.assertEqual(response.status_code, 200)
+        history = self.client.get(f'/api/documents/{document.pk}/review-history/')
+        self.assertEqual(history.status_code, 200)
+        self.assertEqual(history.data[0]['decision'], 'reject')
+        saved = self.client.post(f'/api/documents/{document.pk}/extracted-fields/',
+                                 {'fields': {'first_name': 'Anna'}}, format='json')
+        self.assertEqual(saved.status_code, 200)
+        self.senior.refresh_from_db()
+        self.assertEqual(self.senior.first_name, 'Anna')
+        self.client.force_authenticate(self.other_staff)
+        self.assertEqual(self.client.get(f'/api/documents/{document.pk}/review-history/').status_code, 404)
+        self.assertEqual(self.client.post(f'/api/documents/{document.pk}/extracted-fields/',
+                                          {'fields': {'first_name': 'Other'}}, format='json').status_code, 404)
+
+    def test_correction_and_senior_notification(self):
+        self.senior_user.senior_citizen = self.senior
+        self.senior_user.save(update_fields=['senior_citizen'])
+        original = self.make_document()
+        original.review_status = 'rejected'
+        original.save(update_fields=['review_status'])
+        self.client.force_authenticate(self.staff)
+        response = self.client.post('/api/documents/', {
+            'senior_citizen': self.senior.pk, 'document_type': 'Birth certificate',
+            'replaces': original.pk, 'file': self.png_file(),
+        }, format='multipart')
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.data['replaces'], original.pk)
+        self.client.force_authenticate(self.senior_user)
+        inbox = self.client.get('/api/my/notifications/')
+        self.assertEqual(inbox.status_code, 200)
+        self.assertGreaterEqual(inbox.data['unread_count'], 1)
+        notification_id = inbox.data['results'][0]['id']
+        self.assertEqual(self.client.patch(f'/api/my/notifications/{notification_id}/read/').status_code, 200)
+
     def test_upload_runs_ocr_and_classifier_and_starts_pending_review(self):
         from unittest.mock import patch
 
         self.client.force_authenticate(self.staff)
         with patch("core.views.extract_document_text", return_value=("sample text", "ocr_complete")), patch(
-            "core.views.classify_document", return_value=("Birth certificate", 0.91)
+            "core.views.classifier_result", return_value=(("Birth certificate", 0.91), "classified")
         ):
             response = self.client.post(
                 "/api/documents/",
@@ -98,7 +137,7 @@ class DocumentWorkflowTests(TestCase):
         self.client.force_authenticate(self.staff)
         ocr_text = "OSCA ID No.: 2026-001\nLAST NAME: SAMPLE\nFIRST NAME: MARIA\nDATE OF BIRTH: 04/18/1941"
         with patch("core.views.extract_document_text", return_value=(ocr_text, "ocr_complete")), patch(
-            "core.views.classify_document", return_value=None
+            "core.views.classifier_result", return_value=(None, "model_unavailable")
         ):
             response = self.client.post(
                 "/api/documents/",

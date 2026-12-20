@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Arkheion — Upload Documents</title>
   <link rel="stylesheet" href="styles.css">
-  <style>body{display:flex;}</style>
+  <style>body{display:flex;} [hidden]{display:none !important;}</style>
 </head>
 <body>
 <script src="sidebar.js"></script>
@@ -40,6 +40,10 @@
                 <option>LCE endorsement letter</option>
                 <option>Other</option>
               </select>
+            </div>
+            <div id="correction-banner" hidden class="alert alert-teal">
+              <span id="correction-label"></span>
+              <button type="button" class="btn btn-ghost btn-sm" id="cancel-correction">Cancel correction</button>
             </div>
             <div class="upload-zone" id="drop-zone" onclick="document.getElementById('file-input').click()" ondragover="event.preventDefault();this.style.borderColor='var(--navy)'" ondragleave="this.style.borderColor=''" ondrop="handleDrop(event)">
               <i class="ti ti-cloud-upload"></i>
@@ -98,6 +102,71 @@
   const seniorByOption = new Map();
   const selectedFileTypes = new Set(['.pdf', '.docx', '.jpg', '.jpeg', '.png']);
   const documentTypes = ['OSCA Registration Form', 'NCSC Application Form', 'Birth certificate', 'Government ID', '2x2 ID photo', 'Full body photo', 'LCE endorsement letter', 'Other'];
+  let replacingDocument = null;
+  document.getElementById('cancel-correction').addEventListener('click', clearCorrection);
+
+  function clearCorrection() {
+    replacingDocument = null;
+    document.getElementById('correction-banner').hidden = true;
+  }
+
+  function startCorrection(item) {
+    const option = Array.from(seniorByOption.entries()).find(([, senior]) => senior.id === item.senior_citizen);
+    if (!option) return showToast('Senior is unavailable in this account.', 'error');
+    replacingDocument = { id: item.id, seniorId: item.senior_citizen };
+    document.getElementById('member-search').value = option[0];
+    document.getElementById('document-type').value = item.document_type;
+    document.getElementById('correction-label').textContent = `Uploading a correction for ${item.file_name}. Choose the corrected file.`;
+    document.getElementById('correction-banner').hidden = false;
+    document.getElementById('drop-zone').scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }
+
+  async function showReviewHistory(item, container) {
+    try {
+      const rows = await ArkheionAPI.get(`/api/documents/${item.id}/review-history/`);
+      container.replaceChildren();
+      if (!rows.length) container.textContent = 'No review history recorded yet.';
+      rows.forEach(row => {
+        const line = document.createElement('p');
+        line.textContent = `${row.decision} · ${row.document_type} · ${row.reviewer || 'Staff'} · ${new Date(row.created_at).toLocaleString()}${row.note ? ` · ${row.note}` : ''}`;
+        container.appendChild(line);
+      });
+    } catch (error) { container.textContent = error.message || 'Could not load review history.'; }
+  }
+
+  function showExtractedFields(saved, container) {
+    const draft = saved.extracted_entities_draft || {};
+    const keys = ['first_name', 'middle_name', 'last_name', 'date_of_birth'];
+    const available = keys.filter(key => draft[key]);
+    if (!available.length) return;
+    const section = document.createElement('div');
+    const heading = document.createElement('strong');
+    heading.textContent = 'Review profile fields';
+    const note = document.createElement('p');
+    note.textContent = 'Compare each value with the original. Select only the fields you want to save to the senior profile.';
+    section.append(heading, note);
+    const controls = [];
+    available.forEach(key => {
+      const row = document.createElement('label');
+      row.style.cssText = 'display:flex;gap:8px;align-items:center;margin:8px 0;';
+      const check = document.createElement('input'); check.type = 'checkbox';
+      const label = document.createElement('span'); label.textContent = key.replaceAll('_', ' ');
+      const value = document.createElement('input'); value.type = key === 'date_of_birth' ? 'date' : 'text';
+      value.value = draft[key];
+      row.append(check, label, value); section.appendChild(row);
+      controls.push({ key, check, value });
+    });
+    const save = document.createElement('button'); save.type = 'button'; save.className = 'btn btn-navy'; save.textContent = 'Save reviewed fields';
+    save.addEventListener('click', async () => {
+      const fields = Object.fromEntries(controls.filter(row => row.check.checked).map(row => [row.key, row.value.value.trim()]));
+      if (!Object.keys(fields).length) return showToast('Select at least one reviewed field.', 'error');
+      save.disabled = true;
+      try { await ArkheionAPI.post(`/api/documents/${saved.id}/extracted-fields/`, { fields }); showToast('Reviewed fields saved to the senior profile.'); }
+      catch (error) { showToast(error.message || 'Could not save reviewed fields.', 'error'); }
+      finally { save.disabled = false; }
+    });
+    section.appendChild(save); container.appendChild(section);
+  }
 
   async function initializeUploadPage() {
     try {
@@ -137,6 +206,18 @@
     }
     const extension = fileName && fileName.includes('.') ? `.${fileName.split('.').pop().toLowerCase()}` : '';
     return 'No classifier result';
+  }
+
+  function classifierExplanation(status) {
+    return ({
+      model_unavailable: 'No classifier model is configured on the backend. Ask the administrator to configure the model and restart Django.',
+      model_error: 'The configured classifier could not run. Check the backend model and installed ML dependencies.',
+      ocr_dependencies_missing: 'OCR dependencies are missing. Install requirements-ml.txt in the backend virtual environment.',
+      no_readable_text: 'OCR found no readable text. Try a clearer, upright scan.',
+      ocr_error: 'OCR could not process this file. Try a clearer image or check the OCR installation.',
+      extraction_error: 'Text extraction failed. Check the file and OCR configuration.',
+      unsupported_file_type: 'This file type cannot be processed by OCR.'
+    })[status] || 'No classifier result was saved. Upload a new copy after checking the backend OCR and model configuration.';
   }
 
   function appendClassifierResult(container, classification, confidenceValue, source) {
@@ -197,7 +278,7 @@
     const details = document.createElement('p');
     details.textContent = `${item.file_name} · ${item.senior_name} · ${item.document_type} · ${item.upload_date}`;
     const result = document.createElement('p');
-    result.textContent = 'No classifier result was saved for this upload. Upload it again to run the current OCR and classifier.';
+    result.textContent = classifierExplanation(item.classifier_status);
     const review = document.createElement('p');
     review.textContent = `Staff review: ${item.review_status || 'pending'}${item.reviewed_by ? ` by ${item.reviewed_by}` : ''}${item.review_note ? ` — ${item.review_note}` : ''}`;
     content.append(title, details);
@@ -226,6 +307,7 @@
     const documentType = document.getElementById('document-type').value;
     const extension = `.${file.name.split('.').pop().toLowerCase()}`;
     if (!senior) return showToast('Choose a senior from the suggestions before uploading.', 'error');
+    if (replacingDocument && replacingDocument.seniorId !== senior.id) return showToast('Cancel the correction before selecting another senior.', 'error');
     if (!documentType) return showToast('Choose the document type.', 'error');
     if (!selectedFileTypes.has(extension)) return showToast('Choose a PDF, DOCX, JPG, JPEG, or PNG file.', 'error');
     if (file.size > 10 * 1024 * 1024) return showToast('The file must be 10 MB or smaller.', 'error');
@@ -238,6 +320,7 @@
     formData.append('senior_citizen', senior.id);
     formData.append('document_type', documentType);
     formData.append('file', file);
+    if (replacingDocument) formData.append('replaces', replacingDocument.id);
     try {
       const saved = await ArkheionAPI.post('/api/documents/', formData);
       nlpContent.innerHTML = '';
@@ -259,10 +342,16 @@
           ocr_error: 'OCR could not process this file. Try another image or PDF.',
           extraction_error: 'Text extraction failed. Check the file and try uploading it again.'
         };
-        suggestion.textContent = statusMessages[saved.ocr_status] || 'Document saved. No text was extracted.';
+        suggestion.textContent = saved.classifier_status ? classifierExplanation(saved.classifier_status) : (statusMessages[saved.ocr_status] || 'Document saved. No text was extracted.');
         nlpContent.append(title, details, suggestion);
       }
       if (saved.nlp_classification) nlpContent.prepend(title, details);
+      if (saved.nlp_classification && saved.nlp_confidence != null && Number(saved.nlp_confidence) < 0.80) {
+        const warning = document.createElement('p');
+        warning.className = 'alert alert-coral';
+        warning.textContent = 'Low model confidence. Check the original and select the correct document type manually.';
+        nlpContent.appendChild(warning);
+      }
       if (saved.ocr_text) {
         const extracted = document.createElement('details');
         const summary = document.createElement('summary');
@@ -291,7 +380,9 @@
         });
         draftDetails.append(draftSummary, draftNote, draftList);
         nlpContent.appendChild(draftDetails);
+        showExtractedFields(saved, nlpContent);
       }
+      clearCorrection();
       showToast('Document uploaded and linked to the senior.');
       document.getElementById('file-input').value = '';
     try { await loadUploads({ updateResult: false }); }
@@ -324,6 +415,11 @@
     uploads.forEach(item => {
       const row = body.insertRow();
       row.insertCell().textContent = item.file_name;
+      if (item.replaces) {
+        const correction = document.createElement('small');
+        correction.textContent = ` · Correction of #${item.replaces}`;
+        row.cells[0].appendChild(correction);
+      }
       row.insertCell().textContent = `${item.senior_name} (${item.senior_osca_id})`;
       row.insertCell().textContent = item.document_type;
       row.insertCell().textContent = classifierStatus(item.file_name, item.nlp_classification, item.nlp_confidence, item.classifier_source);
@@ -375,6 +471,16 @@
       reviewNote.placeholder = 'Review note (optional)';
       reviewNote.setAttribute('aria-label', `Review note for ${item.file_name}`);
       controls.append(downloadButton, typeSelect, reviewNote, verifyButton, rejectButton, deleteButton);
+      const history = document.createElement('details');
+      const historySummary = document.createElement('summary'); historySummary.textContent = 'Review history';
+      const historyBody = document.createElement('div');
+      history.append(historySummary, historyBody);
+      history.addEventListener('toggle', () => { if (history.open) showReviewHistory(item, historyBody); });
+      controls.appendChild(history);
+      if (item.review_status === 'rejected') {
+        const correct = document.createElement('button'); correct.type = 'button'; correct.className = 'btn btn-ghost btn-sm'; correct.textContent = 'Upload correction';
+        correct.addEventListener('click', () => startCorrection(item)); controls.appendChild(correct);
+      }
       actionCell.appendChild(controls);
     });
   }

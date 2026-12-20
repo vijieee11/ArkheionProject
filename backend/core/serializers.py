@@ -224,6 +224,7 @@ class SeniorCitizenSerializer(serializers.ModelSerializer):
 
 class DocumentSerializer(serializers.ModelSerializer):
     file = serializers.FileField(write_only=True)
+    replaces = serializers.PrimaryKeyRelatedField(queryset=Document.objects.all(), required=False, allow_null=True)
     senior_name = serializers.SerializerMethodField()
     senior_osca_id = serializers.CharField(source="senior_citizen.osca_id", read_only=True)
 
@@ -232,12 +233,12 @@ class DocumentSerializer(serializers.ModelSerializer):
         fields = [
             "id", "senior_citizen", "senior_name", "senior_osca_id",
             "document_type", "file", "file_name", "upload_date",
-            "nlp_classification", "nlp_confidence", "classifier_source", "extracted_entities",
+            "nlp_classification", "nlp_confidence", "classifier_source", "classifier_status", "extracted_entities", "replaces",
             "is_verified", "review_status", "review_note", "reviewed_by",
             "reviewed_at", "created_at",
         ]
         read_only_fields = [
-            "file_name", "upload_date", "nlp_classification", "nlp_confidence", "classifier_source",
+            "file_name", "upload_date", "nlp_classification", "nlp_confidence", "classifier_source", "classifier_status",
             "extracted_entities", "is_verified", "review_status", "review_note",
             "reviewed_by", "reviewed_at", "created_at",
         ]
@@ -316,6 +317,13 @@ class DocumentSerializer(serializers.ModelSerializer):
             if not profile or senior.barangay_id != profile.barangay_id:
                 raise serializers.ValidationError("You may only upload documents for seniors in your assigned barangay.")
         return senior
+
+    def validate(self, attrs):
+        previous = attrs.get('replaces')
+        senior = attrs.get('senior_citizen', getattr(self.instance, 'senior_citizen', None))
+        if previous and (not senior or previous.senior_citizen_id != senior.id or previous.review_status != 'rejected'):
+            raise serializers.ValidationError({'replaces': 'Choose a rejected document belonging to this senior.'})
+        return attrs
 
 
 class GenerateSeniorAccountsSerializer(serializers.Serializer):

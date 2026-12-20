@@ -223,14 +223,15 @@ def extract_document_text(document):
     return "", "unsupported_file_type"
 
 
-def classify_document(document, text=None):
+def classifier_result(document, text=None):
+    """Return a prediction and a reason when no suggestion can be produced."""
     artifact = classifier_artifact_path()
     if not artifact.is_file():
-        return None
+        return None, 'model_unavailable'
     if text is None:
         text, _ = extract_document_text(document)
     if not text:
-        return None
+        return None, 'no_readable_text'
     try:
         from joblib import load
 
@@ -241,8 +242,12 @@ def classify_document(document, text=None):
             probabilities = classifier.predict_proba([text])[0]
             classes = list(classifier.classes_)
             confidence = float(probabilities[classes.index(prediction)])
-        return prediction, confidence
+        return (prediction, confidence), 'classified'
     except Exception:
         # Optional ML/model failures must never prevent document upload.
-        return None
+        return None, 'model_error'
+
+
+def classify_document(document, text=None):
+    return classifier_result(document, text)[0]
 
